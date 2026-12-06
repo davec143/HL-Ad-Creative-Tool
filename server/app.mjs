@@ -11,6 +11,7 @@ import { fileName, blockingFlags, PipelineError, fingerprint } from "./pipeline.
 import { deliverability } from "../core/gates.mjs";
 import { guardDraft } from "../core/facts.mjs";
 import { Sessions, LoginLimiter, parseCookies, originOk, checkImageUrl, securityHeaders } from "./security.mjs";
+import { verifySsoPass, UsedPasses } from "./sso.mjs";
 import { ChannelStudio, channelRoutes } from "./channels.mjs";
 
 const STATIC = {
@@ -102,6 +103,7 @@ export function createApp({ cfg, store, pipeline, renderer, shopify, llm, drive,
   const sessionName = https ? "__Host-hlab" : "hlab";
   const sessions = cfg.appPassword ? new Sessions({ store, secret: cfg.sessionSecret, ttlMs: cfg.sessionDays * 24 * 3600 * 1000 }) : null;
   const limiter = new LoginLimiter();
+  const usedPasses = new UsedPasses();
   let startingRun = false; // reserve admission before any provider await (two tabs/double clicks)
   const clientOf = (req) => {
     if (cfg.trustProxy && req.headers["x-forwarded-for"]) return String(req.headers["x-forwarded-for"]).split(",").pop().trim();
@@ -164,6 +166,24 @@ export function createApp({ cfg, store, pipeline, renderer, shopify, llm, drive,
       const s = sessions.create({ name });
       console.log(JSON.stringify({ level: "info", event: "login", name: name || null, sid: s.sid.slice(0, 8) }));
       send(res, 200, { ok: true, expires: s.exp }, { "Set-Cookie": `${sessionName}=${encodeURIComponent(s.token)}${cookieAttrs(Math.floor((s.exp - Date.now()) / 1000))}` });
+    }, { open: true }],
+
+    // Sign-in from the HitLights Command Center: a 60-second, single-use pass (server/sso.mjs).
+    // Anything wrong with the pass just lands on the normal password screen.
+    ["GET", /^\/sso$/, async (req, res, m, url) => {
+      const fail = () => { res.writeHead(302, { Location: "/", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" }); res.end(); };
+      if (!sessions || !cfg.ssoSecret) return fail();
+      const p = verifySsoPass(url.searchParams.get("token"), cfg.ssoSecret);
+      if (!p || !usedPasses.claim(p.jti, p.exp)) {
+        console.log(JSON.stringify({ level: "warn", event: "sso_rejected" }));
+        return fail();
+      }
+      const name = cleanName(p.name || p.sub);
+      const s = sessions.create({ name });
+      console.log(JSON.stringify({ level: "info", event: "login", via: "cleo-sso", email: p.sub, sid: s.sid.slice(0, 8) }));
+      res.writeHead(302, { Location: "/", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+        "Set-Cookie": `${sessionName}=${encodeURIComponent(s.token)}${cookieAttrs(Math.floor((s.exp - Date.now()) / 1000))}` });
+      res.end();
     }, { open: true }],
 
     // Microsoft Clarity loader: an external file because the CSP forbids inline scripts.

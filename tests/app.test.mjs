@@ -224,3 +224,35 @@ test("usage analytics: sign-in name is recorded and Clarity loads only when conf
     assert.match(js, /identify","Danah x"/, "name is sanitised and identifies the session");
   } finally { await a.close(); }
 });
+
+test("sign-in from the Command Center: valid pass signs in once; bad, expired, wrong-tool or reused passes don't", async () => {
+  const crypto = await import("node:crypto");
+  const SECRET = "k".repeat(40);
+  const pass = (over = {}, secret = SECRET) => {
+    const now = Math.floor(Date.now() / 1000);
+    const payload = Buffer.from(JSON.stringify({ v: 1, sub: "danah@hitlights.com", name: "Danah", tool: "ad-creative", admin: false,
+      iat: now, exp: now + 60, jti: crypto.randomBytes(9).toString("base64url"), ...over })).toString("base64url");
+    return payload + "." + crypto.createHmac("sha256", secret).update(payload).digest("base64url");
+  };
+  const a = await boot({ APP_PASSWORD: "hunter2", SESSION_SECRET: "s".repeat(40), SSO_SECRET: SECRET });
+  try {
+    const good = pass();
+    const r = await a.req("/sso?token=" + encodeURIComponent(good));
+    assert.equal(r.status, 302);
+    assert.equal(r.headers.get("location"), "/");
+    const cookie = r.headers.get("set-cookie").split(";")[0];
+    assert.equal((await a.req("/api/status", { headers: { cookie } })).status, 200, "signed in");
+    const again = await a.req("/sso?token=" + encodeURIComponent(good));
+    assert.equal(again.headers.get("set-cookie"), null, "a pass works only once");
+    for (const bad of [pass({ tool: "meta-ads" }), pass({ exp: Math.floor(Date.now() / 1000) - 5 }), pass({}, "z".repeat(40)), "junk"]) {
+      const b = await a.req("/sso?token=" + encodeURIComponent(bad));
+      assert.equal(b.status, 302);
+      assert.equal(b.headers.get("set-cookie"), null);
+    }
+  } finally { await a.close(); }
+  const off = await boot({ APP_PASSWORD: "hunter2", SESSION_SECRET: "s".repeat(40) });
+  try {
+    const r = await off.req("/sso?token=" + encodeURIComponent(pass()));
+    assert.equal(r.headers.get("set-cookie"), null, "no SSO_SECRET: password only");
+  } finally { await off.close(); }
+});

@@ -35,6 +35,8 @@ export function readConfig(env = process.env) {
     appPassword: env.APP_PASSWORD || "",
     sessionSecret: env.SESSION_SECRET || "",
     sessionDays: num(env.SESSION_DAYS, 7),
+    // Shared with the HitLights Command Center: lets Cleo sign people in via GET /sso (see server/sso.mjs).
+    ssoSecret: (env.SSO_SECRET || "").length >= 32 ? env.SSO_SECRET : "",
     // Microsoft Clarity project ID (usage analytics + session recordings). Empty = off.
     clarityProjectId: /^[a-z0-9]{4,20}$/i.test(env.CLARITY_PROJECT_ID || "") ? env.CLARITY_PROJECT_ID : "",
     // Behind Railway's proxy the client address is the last X-Forwarded-For hop.
